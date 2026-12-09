@@ -1,0 +1,141 @@
+import * as THREE from 'three';
+import './style.css';
+
+const sceneContainer = document.querySelector('#scene');
+const speedReadout = document.querySelector('#speed');
+const resetButton = document.querySelector('#reset');
+const drivingKeys = [
+  'KeyW',
+  'KeyA',
+  'KeyS',
+  'KeyD',
+  'ArrowUp',
+  'ArrowDown',
+  'ArrowLeft',
+  'ArrowRight',
+];
+const pressedKeys = new Set();
+const clock = new THREE.Clock();
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color('#dce8e7');
+scene.fog = new THREE.Fog('#dce8e7', 28, 115);
+
+const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 180);
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+sceneContainer.appendChild(renderer.domElement);
+
+scene.add(new THREE.HemisphereLight('#ffffff', '#82958e', 2.1));
+
+const sunlight = new THREE.DirectionalLight('#fff4db', 2.3);
+sunlight.position.set(-8, 15, 7);
+sunlight.castShadow = true;
+sunlight.shadow.mapSize.set(1024, 1024);
+scene.add(sunlight);
+
+const ground = new THREE.Mesh(
+  new THREE.PlaneGeometry(240, 240),
+  new THREE.MeshStandardMaterial({ color: '#b8c5a5', roughness: 1 }),
+);
+ground.rotation.x = -Math.PI / 2;
+ground.receiveShadow = true;
+scene.add(ground);
+
+const grid = new THREE.GridHelper(200, 80, '#738477', '#9baa91');
+grid.position.y = 0.012;
+grid.material.opacity = 0.36;
+grid.material.transparent = true;
+scene.add(grid);
+
+const vehicle = new THREE.Group();
+scene.add(vehicle);
+
+const box = new THREE.Mesh(
+  new THREE.BoxGeometry(1.5, 0.8, 2.2),
+  new THREE.MeshStandardMaterial({ color: '#e57c45', roughness: 0.72 }),
+);
+box.position.y = 0.52;
+box.castShadow = true;
+box.receiveShadow = true;
+vehicle.add(box);
+
+const frontMarker = new THREE.Mesh(
+  new THREE.BoxGeometry(0.42, 0.12, 0.08),
+  new THREE.MeshStandardMaterial({ color: '#fff0bd', emissive: '#6b3f1d' }),
+);
+frontMarker.position.set(0, 0.61, -1.11);
+vehicle.add(frontMarker);
+
+camera.position.set(0, 1.45, 0.08);
+vehicle.add(camera);
+
+let speed = 0;
+const maxSpeed = 11;
+const maxReverseSpeed = maxSpeed * 0.55;
+const acceleration = 7;
+const drag = 3.2;
+const steeringSpeed = 1.65;
+
+function resizeScene() {
+  const { width, height } = sceneContainer.getBoundingClientRect();
+  camera.aspect = width / height;
+  camera.updateProjectionMatrix();
+  renderer.setSize(width, height);
+}
+
+function resetVehicle() {
+  vehicle.position.set(0, 0, 0);
+  vehicle.rotation.set(0, 0, 0);
+  speed = 0;
+}
+
+function handleKeyDown(event) {
+  if (drivingKeys.includes(event.code)) {
+    event.preventDefault();
+    pressedKeys.add(event.code);
+  }
+}
+
+function updateDriving(delta) {
+  const forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
+  const reverse = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
+  const left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
+  const right = pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight');
+
+  if (forward) {
+    speed = Math.min(maxSpeed, speed + acceleration * delta);
+  } else if (reverse) {
+    speed = Math.max(-maxReverseSpeed, speed - acceleration * delta);
+  } else {
+    speed = THREE.MathUtils.damp(speed, 0, drag, delta);
+  }
+
+  const steering = (right ? 1 : 0) - (left ? 1 : 0);
+  if (steering !== 0 && Math.abs(speed) > 0.08) {
+    vehicle.rotation.y -= steering * steeringSpeed * delta * Math.sign(speed);
+  }
+
+  vehicle.translateZ(-speed * delta);
+  speedReadout.textContent = String(Math.round(Math.abs(speed) * 3.6));
+}
+
+function animate() {
+  requestAnimationFrame(animate);
+  const delta = Math.min(clock.getDelta(), 0.05);
+
+  updateDriving(delta);
+  renderer.render(scene, camera);
+}
+
+window.addEventListener('keydown', handleKeyDown);
+window.addEventListener('keyup', (event) => pressedKeys.delete(event.code));
+window.addEventListener('blur', () => pressedKeys.clear());
+window.addEventListener('resize', resizeScene);
+resetButton.addEventListener('click', resetVehicle);
+
+resizeScene();
+animate();
