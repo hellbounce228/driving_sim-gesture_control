@@ -37,6 +37,11 @@ scene.background = new THREE.Color('#dce8e7');
 scene.fog = new THREE.Fog('#dce8e7', 28, 115);
 
 const camera = new THREE.PerspectiveCamera(70, 1, 0.1, 180);
+scene.add(camera);
+const cameraOffset = new THREE.Vector3(0, 3.5, 7.5);
+const cameraTargetOffset = new THREE.Vector3(0, 0.7, -0.5);
+const desiredCameraPosition = new THREE.Vector3();
+const desiredCameraTarget = new THREE.Vector3();
 const renderer = new THREE.WebGLRenderer({ antialias: true });
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.shadowMap.enabled = true;
@@ -71,9 +76,6 @@ scene.add(vehicle);
 
 const carHolder = new THREE.Group();
 vehicle.add(carHolder);
-
-camera.position.set(0, 1.65, 0.25);
-vehicle.add(camera);
 
 let speed = 0;
 const maxSpeed = 11;
@@ -200,11 +202,27 @@ function updateDriving(delta) {
   speedReadout.textContent = String(Math.round(Math.abs(speed) * 3.6));
 }
 
+function updateCamera(delta) {
+  desiredCameraPosition
+    .copy(cameraOffset)
+    .applyQuaternion(vehicle.quaternion)
+    .add(vehicle.position);
+  desiredCameraTarget
+    .copy(cameraTargetOffset)
+    .applyQuaternion(vehicle.quaternion)
+    .add(vehicle.position);
+
+  const followAmount = 1 - Math.exp(-6 * delta);
+  camera.position.lerp(desiredCameraPosition, followAmount);
+  camera.lookAt(desiredCameraTarget);
+}
+
 function animate() {
   requestAnimationFrame(animate);
   const delta = Math.min(clock.getDelta(), 0.05);
 
   updateDriving(delta);
+  updateCamera(delta);
   renderer.render(scene, camera);
 }
 
