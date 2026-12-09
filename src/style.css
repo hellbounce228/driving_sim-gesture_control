@@ -16,3 +16,11 @@ body {
   top: 8px;
   left: 8px;
 }
+
+#camera-preview {
+  display: block;
+  width: 120px;
+  height: 90px;
+  object-fit: cover;
+  transform: scaleX(-1);
+}

@@ -4,6 +4,9 @@ import './style.css';
 const sceneContainer = document.querySelector('#scene');
 const speedReadout = document.querySelector('#speed');
 const resetButton = document.querySelector('#reset');
+const cameraToggleButton = document.querySelector('#camera-toggle');
+const cameraPreview = document.querySelector('#camera-preview');
+const cameraStatus = document.querySelector('#camera-status');
 const loadedCars = new Map();
 const carModels = {
   Digit1: {
@@ -82,9 +85,16 @@ const maxSpeed = 11;
 const maxReverseSpeed = maxSpeed * 0.55;
 const acceleration = 7;
 const drag = 3.2;
+const braking = 14;
 const steeringSpeed = 1.65;
 let carRequest = 0;
 let carLoaderPromise;
+let cameraStream;
+let handLandmarker;
+let cameraSteering = 0;
+let cameraThrottle = 0;
+let cameraBrake = false;
+let lastVideoTime = -1;
 
 function resizeScene() {
   const { width, height } = sceneContainer.getBoundingClientRect();
@@ -167,6 +177,133 @@ function selectCar(key) {
     });
 }
 
+async function createHandLandmarker() {
+  const { FilesetResolver, HandLandmarker } =
+    await import('@mediapipe/tasks-vision');
+  const wasmPath = `${import.meta.env.BASE_URL}mediapipe/wasm`;
+  const modelPath =
+    `${import.meta.env.BASE_URL}models/hand_landmarker.task`;
+  const fileset = await FilesetResolver.forVisionTasks(wasmPath, true);
+  const options = {
+    baseOptions: {
+      modelAssetPath: modelPath,
+      delegate: 'GPU',
+    },
+    runningMode: 'VIDEO',
+    numHands: 1,
+    minHandDetectionConfidence: 0.6,
+    minTrackingConfidence: 0.5,
+  };
+
+  try {
+    return await HandLandmarker.createFromOptions(fileset, options);
+  } catch (gpuError) {
+    console.warn('GPU hand tracking is unavailable; trying CPU.', gpuError);
+    options.baseOptions.delegate = 'CPU';
+    return HandLandmarker.createFromOptions(fileset, options);
+  }
+}
+
+async function startWebcam() {
+  cameraToggleButton.disabled = true;
+  cameraStatus.textContent = 'REQUESTING CAMERA';
+
+  try {
+    if (!navigator.mediaDevices?.getUserMedia) {
+      throw new Error('Camera access requires HTTPS or localhost.');
+    }
+
+    cameraStream = await navigator.mediaDevices.getUserMedia({
+      audio: false,
+      video: {
+        facingMode: 'user',
+        width: { ideal: 640 },
+        height: { ideal: 480 },
+      },
+    });
+    cameraPreview.srcObject = cameraStream;
+    cameraPreview.hidden = false;
+    await cameraPreview.play();
+
+    cameraStatus.textContent = 'LOADING HAND TRACKER';
+    handLandmarker = await createHandLandmarker();
+    cameraToggleButton.textContent = 'STOP CAMERA';
+    cameraStatus.textContent =
+      'MOVE TO STEER · FINGERS GAS · FIST BRAKE';
+  } catch (error) {
+    stopWebcam();
+    cameraStatus.textContent = error.name === 'NotAllowedError'
+      ? 'CAMERA PERMISSION DENIED'
+      : 'CAMERA ERROR';
+    console.error('Could not start webcam controls.', error);
+  } finally {
+    cameraToggleButton.disabled = false;
+  }
+}
+
+function stopWebcam() {
+  cameraStream?.getTracks().forEach((track) => track.stop());
+  cameraStream = undefined;
+
+  if (handLandmarker) {
+    handLandmarker.close();
+    handLandmarker = undefined;
+  }
+
+  cameraPreview.pause();
+  cameraPreview.srcObject = null;
+  cameraPreview.hidden = true;
+  cameraToggleButton.textContent = 'START CAMERA';
+  cameraSteering = 0;
+  cameraThrottle = 0;
+  cameraBrake = false;
+  lastVideoTime = -1;
+}
+
+function countExtendedFingers(landmarks) {
+  const fingers = [
+    [8, 6],
+    [12, 10],
+    [16, 14],
+    [20, 18],
+  ];
+
+  return fingers.reduce((count, [tip, joint]) => (
+    count + Number(landmarks[tip].y < landmarks[joint].y)
+  ), 0);
+}
+
+function updateHandControls() {
+  if (!handLandmarker || cameraPreview.readyState < 2) return;
+  if (cameraPreview.currentTime === lastVideoTime) return;
+
+  lastVideoTime = cameraPreview.currentTime;
+  const result = handLandmarker.detectForVideo(
+    cameraPreview,
+    cameraPreview.currentTime * 1000,
+  );
+  const hand = result.landmarks[0];
+
+  if (!hand) {
+    cameraSteering = 0;
+    cameraThrottle = 0;
+    cameraBrake = false;
+    cameraStatus.textContent = 'HAND NOT FOUND';
+    return;
+  }
+
+  const palmX = [0, 5, 9, 13, 17]
+    .reduce((total, point) => total + hand[point].x, 0) / 5;
+  cameraSteering = THREE.MathUtils.clamp((0.5 - palmX) * 2.5, -1, 1);
+
+  const fingerCount = countExtendedFingers(hand);
+  cameraThrottle = fingerCount / 4;
+  cameraBrake = fingerCount === 0;
+  cameraStatus.textContent = cameraBrake
+    ? 'FIST: BRAKE'
+    : `${fingerCount} FINGERS: GAS`;
+}
+
 function handleKeyDown(event) {
   if (carModels[event.code]) {
     selectCar(event.code);
@@ -180,20 +317,29 @@ function handleKeyDown(event) {
 }
 
 function updateDriving(delta) {
-  const forward = pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
+  const keyboardForward =
+    pressedKeys.has('KeyW') || pressedKeys.has('ArrowUp');
   const reverse = pressedKeys.has('KeyS') || pressedKeys.has('ArrowDown');
   const left = pressedKeys.has('KeyA') || pressedKeys.has('ArrowLeft');
   const right = pressedKeys.has('KeyD') || pressedKeys.has('ArrowRight');
 
-  if (forward) {
-    speed = Math.min(maxSpeed, speed + acceleration * delta);
+  if (cameraBrake) {
+    speed = THREE.MathUtils.damp(speed, 0, braking, delta);
+  } else if (keyboardForward || cameraThrottle > 0) {
+    const throttle = Math.max(Number(keyboardForward), cameraThrottle);
+    speed = Math.min(maxSpeed, speed + acceleration * throttle * delta);
   } else if (reverse) {
     speed = Math.max(-maxReverseSpeed, speed - acceleration * delta);
   } else {
     speed = THREE.MathUtils.damp(speed, 0, drag, delta);
   }
 
-  const steering = (right ? 1 : 0) - (left ? 1 : 0);
+  const keyboardSteering = Number(right) - Number(left);
+  const steering = THREE.MathUtils.clamp(
+    keyboardSteering + cameraSteering,
+    -1,
+    1,
+  );
   if (steering !== 0 && Math.abs(speed) > 0.08) {
     vehicle.rotation.y -= steering * steeringSpeed * delta * Math.sign(speed);
   }
@@ -221,6 +367,16 @@ function animate() {
   requestAnimationFrame(animate);
   const delta = Math.min(clock.getDelta(), 0.05);
 
+  if (handLandmarker) {
+    try {
+      updateHandControls();
+    } catch (error) {
+      stopWebcam();
+      cameraStatus.textContent = 'HAND TRACKING ERROR';
+      console.error('Webcam hand tracking failed.', error);
+    }
+  }
+
   updateDriving(delta);
   updateCamera(delta);
   renderer.render(scene, camera);
@@ -231,6 +387,15 @@ window.addEventListener('keyup', (event) => pressedKeys.delete(event.code));
 window.addEventListener('blur', () => pressedKeys.clear());
 window.addEventListener('resize', resizeScene);
 resetButton.addEventListener('click', resetVehicle);
+cameraToggleButton.addEventListener('click', () => {
+  if (cameraStream) {
+    stopWebcam();
+    cameraStatus.textContent = 'CAMERA OFF';
+  } else {
+    startWebcam();
+  }
+});
+window.addEventListener('pagehide', stopWebcam);
 
 // Add a model-selection menu later; for now, press 1, 2, or 3 to switch cars.
 selectCar('Digit1');
