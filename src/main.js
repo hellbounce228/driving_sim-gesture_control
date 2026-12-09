@@ -4,6 +4,21 @@ import './style.css';
 const sceneContainer = document.querySelector('#scene');
 const speedReadout = document.querySelector('#speed');
 const resetButton = document.querySelector('#reset');
+const loadedCars = new Map();
+const carModels = {
+  Digit1: {
+    name: 'Miata',
+    path: `${import.meta.env.BASE_URL}models/miata-mx5-na.glb`,
+  },
+  Digit2: {
+    name: 'Onevia',
+    path: `${import.meta.env.BASE_URL}models/nissan-onevia.glb`,
+  },
+  Digit3: {
+    name: 'Supra',
+    path: `${import.meta.env.BASE_URL}models/toyota-supra-mk4.glb`,
+  },
+};
 const drivingKeys = [
   'KeyW',
   'KeyA',
@@ -54,23 +69,10 @@ scene.add(grid);
 const vehicle = new THREE.Group();
 scene.add(vehicle);
 
-const box = new THREE.Mesh(
-  new THREE.BoxGeometry(1.5, 0.8, 2.2),
-  new THREE.MeshStandardMaterial({ color: '#e57c45', roughness: 0.72 }),
-);
-box.position.y = 0.52;
-box.castShadow = true;
-box.receiveShadow = true;
-vehicle.add(box);
+const carHolder = new THREE.Group();
+vehicle.add(carHolder);
 
-const frontMarker = new THREE.Mesh(
-  new THREE.BoxGeometry(0.42, 0.12, 0.08),
-  new THREE.MeshStandardMaterial({ color: '#fff0bd', emissive: '#6b3f1d' }),
-);
-frontMarker.position.set(0, 0.61, -1.11);
-vehicle.add(frontMarker);
-
-camera.position.set(0, 1.45, 0.08);
+camera.position.set(0, 1.65, 0.25);
 vehicle.add(camera);
 
 let speed = 0;
@@ -79,6 +81,8 @@ const maxReverseSpeed = maxSpeed * 0.55;
 const acceleration = 7;
 const drag = 3.2;
 const steeringSpeed = 1.65;
+let carRequest = 0;
+let carLoaderPromise;
 
 function resizeScene() {
   const { width, height } = sceneContainer.getBoundingClientRect();
@@ -93,7 +97,80 @@ function resetVehicle() {
   speed = 0;
 }
 
+function prepareCar(car) {
+  car.rotation.y = Math.PI;
+  car.updateMatrixWorld(true);
+
+  const originalBounds = new THREE.Box3().setFromObject(car);
+  const originalSize = originalBounds.getSize(new THREE.Vector3());
+  car.scale.set(
+    1.85 / originalSize.x,
+    1.35 / originalSize.y,
+    4.4 / originalSize.z,
+  );
+  car.updateMatrixWorld(true);
+
+  const bounds = new THREE.Box3().setFromObject(car);
+  const center = bounds.getCenter(new THREE.Vector3());
+  car.position.set(-center.x, -bounds.min.y, -center.z);
+
+  car.traverse((part) => {
+    if (part.isMesh) {
+      part.castShadow = true;
+      part.receiveShadow = true;
+    }
+  });
+}
+
+function showCar(car) {
+  carHolder.clear();
+  carHolder.add(car);
+}
+
+function getCarLoader() {
+  if (!carLoaderPromise) {
+    carLoaderPromise = import('three/addons/loaders/GLTFLoader.js')
+      .then(({ GLTFLoader }) => new GLTFLoader());
+  }
+
+  return carLoaderPromise;
+}
+
+function selectCar(key) {
+  const model = carModels[key];
+  if (!model) return;
+
+  const request = ++carRequest;
+  const cachedCar = loadedCars.get(key);
+  if (cachedCar) {
+    showCar(cachedCar);
+    return;
+  }
+
+  getCarLoader()
+    .then((loader) => new Promise((resolve, reject) => {
+      loader.load(model.path, resolve, undefined, reject);
+    }))
+    .then((gltf) => {
+      const car = gltf.scene;
+      prepareCar(car);
+      loadedCars.set(key, car);
+
+      if (request === carRequest) {
+        showCar(car);
+      }
+    })
+    .catch((error) => {
+      console.error(`Could not load the ${model.name} model.`, error);
+    });
+}
+
 function handleKeyDown(event) {
+  if (carModels[event.code]) {
+    selectCar(event.code);
+    return;
+  }
+
   if (drivingKeys.includes(event.code)) {
     event.preventDefault();
     pressedKeys.add(event.code);
@@ -137,5 +214,7 @@ window.addEventListener('blur', () => pressedKeys.clear());
 window.addEventListener('resize', resizeScene);
 resetButton.addEventListener('click', resetVehicle);
 
+// Add a model-selection menu later; for now, press 1, 2, or 3 to switch cars.
+selectCar('Digit1');
 resizeScene();
 animate();
