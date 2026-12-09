@@ -1,0 +1,18 @@
+body {
+  margin: 0;
+}
+
+#scene {
+  position: fixed;
+  inset: 0;
+}
+
+#scene canvas {
+  display: block;
+}
+
+.hud {
+  position: absolute;
+  top: 8px;
+  left: 8px;
+}
