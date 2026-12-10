@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import './style.css';
+import { DRACOLoader } from 'three/addons/loaders/DRACOLoader.js';
 
 const sceneElement = document.querySelector('#scene');
 const speedElement = document.querySelector('#speed');
@@ -48,6 +49,7 @@ const ground = new THREE.Mesh(
 );
 ground.rotation.x = -Math.PI / 2;
 ground.receiveShadow = true;
+ground.visible = false;
 scene.add(ground);
 
 const gridPositions = [];
@@ -92,12 +94,16 @@ const grid = new THREE.Mesh(
     side: THREE.DoubleSide,
   }),
 );
+grid.visible = false;
 scene.add(grid);
 
 const car = new THREE.Group();
 scene.add(car);
 const carModel = new THREE.Group();
 car.add(carModel);
+
+const cityModel = new THREE.Group();
+scene.add(cityModel);
 
 const cameraOffset = new THREE.Vector3(0, 3.5, 7.5);
 const cameraTargetOffset = new THREE.Vector3(0, 0.7, -0.5);
@@ -113,9 +119,24 @@ let handSteering = 0;
 let handThrottle = 0;
 let handBrake = false;
 let lastVideoTime = -1;
+let cityReady = false;
+const cityMeshes = [];
+const cityObstacles = [];
+const carWorldPosition = new THREE.Vector3();
+const nextCarPosition = new THREE.Vector3();
+const citySurfaceRaycaster = new THREE.Raycaster();
+const collisionRaycaster = new THREE.Raycaster();
+const cityDownDirection = new THREE.Vector3(0, -1, 0);
+const collisionDirection = new THREE.Vector3();
+const collisionSide = new THREE.Vector3();
+const collisionOrigin = new THREE.Vector3();
+let carDropTargetY = 0;
+let carDropVelocity = 0;
+let carIsDropping = false;
 
-const maxSpeed = 11;
+const maxSpeed = 5.5;
 const maxReverseSpeed = maxSpeed * 0.55;
+const displayedTopSpeed = 80;
 const acceleration = 7;
 const drag = 3.2;
 const braking = 14;
@@ -132,6 +153,24 @@ function resetCar() {
   car.position.set(0, 0, 0);
   car.rotation.set(0, 0, 0);
   speed = 0;
+  carDropVelocity = 0;
+  carIsDropping = false;
+
+  if (!cityReady) return;
+
+  citySurfaceRaycaster.set(
+    new THREE.Vector3(0, 100, 0),
+    cityDownDirection,
+  );
+  const surfaces = citySurfaceRaycaster.intersectObjects(cityMeshes, false);
+  if (surfaces.length === 0) {
+    console.error('Could not find a city surface at the car spawn point.');
+    return;
+  }
+
+  carDropTargetY = surfaces[0].point.y;
+  car.position.y = carDropTargetY + 18;
+  carIsDropping = true;
 }
 
 function fitCar(model) {
@@ -141,7 +180,11 @@ function fitCar(model) {
   const size = new THREE.Box3()
     .setFromObject(model)
     .getSize(new THREE.Vector3());
-  model.scale.set(1.85 / size.x, 1.35 / size.y, 4.4 / size.z);
+  model.scale.set(
+    1.85 / size.x / 3,
+    1.35 / size.y / 3,
+    4.4 / size.z / 3,
+  );
   model.updateMatrixWorld(true);
 
   const bounds = new THREE.Box3().setFromObject(model);
@@ -165,7 +208,11 @@ async function selectCar(key) {
     let model = loadedCars.get(key);
     if (!model) {
       const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
-      const gltf = await new GLTFLoader().loadAsync(
+      const dracoLoader = new DRACOLoader();
+      dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/gltf/`);
+      const loader = new GLTFLoader();
+      loader.setDRACOLoader(dracoLoader);
+      const gltf = await loader.loadAsync(
         `${import.meta.env.BASE_URL}models/${modelInfo.file}`,
       );
       model = gltf.scene;
@@ -179,6 +226,52 @@ async function selectCar(key) {
     }
   } catch (error) {
     console.error(`Could not load the ${modelInfo.name} model.`, error);
+  }
+}
+
+async function loadCity() {
+  try {
+    const { GLTFLoader } = await import('three/addons/loaders/GLTFLoader.js');
+    const dracoLoader = new DRACOLoader();
+    dracoLoader.setDecoderPath(`${import.meta.env.BASE_URL}draco/gltf/`);
+
+    const loader = new GLTFLoader();
+    loader.setDRACOLoader(dracoLoader);
+    const gltf = await loader.loadAsync(
+      `${import.meta.env.BASE_URL}models/nyc-city.glb`,
+    );
+    const city = gltf.scene;
+    city.scale.setScalar(0.2);
+    city.updateMatrixWorld(true);
+
+    const bounds = new THREE.Box3().setFromObject(city);
+    const center = bounds.getCenter(new THREE.Vector3());
+    city.position.set(-center.x, -bounds.min.y - 0.5, -center.z);
+    city.updateMatrixWorld(true);
+
+    cityMeshes.length = 0;
+    cityObstacles.length = 0;
+    city.traverse((part) => {
+      if (part.isMesh) {
+        part.castShadow = true;
+        part.receiveShadow = true;
+        part.frustumCulled = true;
+        cityMeshes.push(part);
+        const isBuilding = part.name.includes('_Bldg_');
+        const isBarrier = part.name.includes('RoadBarrier');
+        if (isBuilding || isBarrier) {
+          cityObstacles.push(part);
+        }
+      }
+    });
+
+    cityModel.clear();
+    cityModel.add(city);
+    cityModel.updateMatrixWorld(true);
+    cityReady = true;
+    resetCar();
+  } catch (error) {
+    console.error('Could not load the city map.', error);
   }
 }
 
@@ -301,7 +394,50 @@ function updateHandControls() {
   cameraStatus.textContent = handBrake ? 'FIST: BRAKE' : `${fingers} FINGERS: GAS`;
 }
 
+function carHitsCity(fromPosition, toPosition) {
+  const distanceX = toPosition.x - fromPosition.x;
+  const distanceZ = toPosition.z - fromPosition.z;
+  const distance = Math.hypot(distanceX, distanceZ);
+  if (!cityReady || distance < 0.001) return false;
+
+  collisionDirection.set(distanceX / distance, 0, distanceZ / distance);
+  collisionSide.set(-collisionDirection.z, 0, collisionDirection.x);
+  collisionRaycaster.far = distance + 0.55;
+
+  for (const sideOffset of [-0.18, 0.18]) {
+    collisionOrigin
+      .copy(fromPosition)
+      .addScaledVector(collisionDirection, 0.2)
+      .addScaledVector(collisionSide, sideOffset);
+    collisionOrigin.y += 0.22;
+    collisionRaycaster.set(collisionOrigin, collisionDirection);
+    if (collisionRaycaster.intersectObjects(cityObstacles, false).length > 0) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
+function updateCarDrop(delta) {
+  if (!carIsDropping) return;
+
+  carDropVelocity -= 24 * delta;
+  car.position.y += carDropVelocity * delta;
+  if (car.position.y <= carDropTargetY) {
+    car.position.y = carDropTargetY;
+    carDropVelocity = 0;
+    carIsDropping = false;
+  }
+}
+
 function updateDriving(delta) {
+  if (carIsDropping) {
+    speed = 0;
+    speedElement.textContent = '0';
+    return 0;
+  }
+
   const forward = keysDown.has('KeyW') || keysDown.has('ArrowUp');
   const reverse = keysDown.has('KeyS') || keysDown.has('ArrowDown');
   const left = keysDown.has('KeyA') || keysDown.has('ArrowLeft');
@@ -328,8 +464,18 @@ function updateDriving(delta) {
     car.rotation.y -= steering * steeringSpeed * delta * Math.sign(speed);
   }
 
+  carWorldPosition.copy(car.position);
   car.translateZ(-speed * delta);
-  speedElement.textContent = String(Math.round(Math.abs(speed) * 3.6));
+  nextCarPosition.copy(car.position);
+
+  if (carHitsCity(carWorldPosition, nextCarPosition)) {
+    car.position.copy(carWorldPosition);
+    speed = 0;
+  }
+
+  speedElement.textContent = String(
+    Math.round((Math.abs(speed) / maxSpeed) * displayedTopSpeed),
+  );
   return steering;
 }
 
@@ -362,6 +508,7 @@ function animate() {
   }
 
   const steering = updateDriving(delta);
+  updateCarDrop(delta);
   updateCamera(delta, steering);
   renderer.render(scene, camera);
 }
@@ -388,7 +535,8 @@ cameraButton.addEventListener('click', () => {
   }
 });
 
-// Add a model-selection menu later; for now, press 1, 2, or 3 to switch cars
+// add a model-selection menu later; for now, press 1, 2, or 3 to switch cars
 selectCar('Digit1');
+loadCity();
 resizeScene();
 animate();
