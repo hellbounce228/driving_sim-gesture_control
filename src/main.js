@@ -105,13 +105,17 @@ car.add(carModel);
 const cityModel = new THREE.Group();
 scene.add(cityModel);
 
-const cameraOffset = new THREE.Vector3(0, 3.5, 7.5);
-const cameraTargetOffset = new THREE.Vector3(0, 0.7, -0.5);
+const cameraOffset = new THREE.Vector3(0, 3.5 / 3, 7.5 / 3);
+const cameraTargetOffset = new THREE.Vector3(0, 0.7 / 3, -0.5 / 3);
 const cameraPosition = new THREE.Vector3();
 const cameraTarget = new THREE.Vector3();
+const smoothedCameraTarget = new THREE.Vector3();
+const frameInterval = 1000 / 30;
 
 let speed = 0;
 let cameraSide = 0;
+let lastFrameTime = 0;
+let cameraStarted = false;
 let carRequest = 0;
 let cameraStream;
 let handTracker;
@@ -181,9 +185,9 @@ function fitCar(model) {
     .setFromObject(model)
     .getSize(new THREE.Vector3());
   model.scale.set(
-    1.85 / size.x / 3,
-    1.35 / size.y / 3,
-    4.4 / size.z / 3,
+    1.85 / size.x / 5,
+    1.35 / size.y / 5,
+    4.4 / size.z / 5,
   );
   model.updateMatrixWorld(true);
 
@@ -402,14 +406,14 @@ function carHitsCity(fromPosition, toPosition) {
 
   collisionDirection.set(distanceX / distance, 0, distanceZ / distance);
   collisionSide.set(-collisionDirection.z, 0, collisionDirection.x);
-  collisionRaycaster.far = distance + 0.55;
+  collisionRaycaster.far = distance + 0.33;
 
-  for (const sideOffset of [-0.18, 0.18]) {
+  for (const sideOffset of [-0.11, 0.11]) {
     collisionOrigin
       .copy(fromPosition)
-      .addScaledVector(collisionDirection, 0.2)
+      .addScaledVector(collisionDirection, 0.12)
       .addScaledVector(collisionSide, sideOffset);
-    collisionOrigin.y += 0.22;
+    collisionOrigin.y += 0.13;
     collisionRaycaster.set(collisionOrigin, collisionDirection);
     if (collisionRaycaster.intersectObjects(cityObstacles, false).length > 0) {
       return true;
@@ -480,7 +484,7 @@ function updateDriving(delta) {
 }
 
 function updateCamera(delta, steering) {
-  cameraSide = THREE.MathUtils.damp(cameraSide, steering * 2.5, 3, delta);
+  cameraSide = THREE.MathUtils.damp(cameraSide, steering * 0.8, 1.5, delta);
   cameraPosition.copy(cameraOffset);
   cameraPosition.x += cameraSide;
   cameraPosition.applyQuaternion(car.quaternion).add(car.position);
@@ -489,12 +493,22 @@ function updateCamera(delta, steering) {
     .applyQuaternion(car.quaternion)
     .add(car.position);
 
-  camera.position.lerp(cameraPosition, 1 - Math.exp(-6 * delta));
-  camera.lookAt(cameraTarget);
+  if (!cameraStarted) {
+    camera.position.copy(cameraPosition);
+    smoothedCameraTarget.copy(cameraTarget);
+    cameraStarted = true;
+  } else {
+    camera.position.lerp(cameraPosition, 1 - Math.exp(-2.5 * delta));
+    smoothedCameraTarget.lerp(cameraTarget, 1 - Math.exp(-3 * delta));
+  }
+  camera.lookAt(smoothedCameraTarget);
 }
 
-function animate() {
+function animate(timestamp) {
   requestAnimationFrame(animate);
+  if (timestamp - lastFrameTime < frameInterval) return;
+  lastFrameTime = timestamp;
+
   const delta = Math.min(clock.getDelta(), 0.05);
 
   if (handTracker) {
@@ -539,4 +553,4 @@ cameraButton.addEventListener('click', () => {
 selectCar('Digit1');
 loadCity();
 resizeScene();
-animate();
+requestAnimationFrame(animate);
