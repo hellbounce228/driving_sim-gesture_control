@@ -29,7 +29,8 @@ Add your own photos and a short MP4 video here. For example, save them in `docs/
 
 
 
-![Using hand controls](media/preview.mp4)
+![Using hand controls](media/preview.mov)
+![How the game looks like](media/preview.png)
 
 
 ## Sources and tools
